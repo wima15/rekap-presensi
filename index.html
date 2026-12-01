@@ -637,10 +637,7 @@ function evalDay(id,date){
   let ex=exFor(id,date,dow);
   const tm=$('tm').value*60,tp=$('tp').value*60;
   const r={ex,inT:null,outT:null,fl:[],st:'none',late:0,early:0};
-  const izd=ex&&(S.izin[id]||{})[date];
-  /* Dinas luar yang sudah disetujui tetap dihitung DL walau pegawai sempat scan (berangkat/pulang lewat sekolah), tanpa dihitung terlambat/pulang cepat. */
-  if(sc.length&&izd&&izd.jenis==='dinas_luar'){r.st='izin';r.izin='dinas_luar';r.fl=[IZ.dinas_luar];return r}
-  if(!sc.length){const iz=izd;
+  if(!sc.length){const iz0=(S.izin[id]||{})[date],iz=iz0&&(ex||iz0.jenis==='dinas_luar')?iz0:null; /* dinas luar tetap direkap walau hari itu tanpa jadwal */
     if(iz){r.st='izin';r.izin=iz.jenis;r.fl=[IZ[iz.jenis]||'Ijin'];return r}
     if(ex){r.st='bad';r.fl=['Tidak hadir']}else r.fl=['Tidak ada jadwal'];return r}
   if(!ex){r.inT=sc[0];r.outT=sc.length>1?sc[sc.length-1]:null;r.st='ok';r.fl=['Hadir (tanpa jadwal)'];return r}
@@ -671,7 +668,7 @@ function compute(){
   const P=people(),det=[];
   P.forEach(p=>S.dates.forEach(d=>det.push({p,d,r:evalDay(p.id,d)})));
   const sum=P.map(p=>{const l=det.filter(x=>x.p===p);const o={p,hadir:0,late:0,lm:0,early:0,em:0,miss:0,abs:0,jp:0,ndays:0,sk:0,ij:0,dl:0};
-    l.forEach(({r})=>{if(!r.ex)return;o.ndays++;o.jp+=r.ex.jp;
+    l.forEach(({r})=>{if(!r.ex){if(r.izin==='dinas_luar')o.dl++;return}o.ndays++;o.jp+=r.ex.jp;
       if(r.izin){o[r.izin==='sakit'?'sk':r.izin==='dinas_luar'?'dl':'ij']++;return}
       if(r.inT==null&&r.outT==null)o.abs++;else{o.hadir++;if(r.late){o.late++;o.lm+=r.late}if(r.early){o.early++;o.em+=r.early}if(r.fl.some(f=>/Tidak absen/.test(f)))o.miss++}});
     return o});
@@ -686,7 +683,7 @@ function pred(o){const t=o.ndays;if(!t)return['–','s-none'];
 
 function renderSum(sum){
   const T=sum.reduce((a,o)=>{a.n+=o.ndays;a.h+=o.hadir;a.l+=o.late;a.m+=o.lm;a.a+=o.abs;a.e+=o.early;a.em+=o.em;a.x+=o.miss;a.j+=o.jp;a.sk+=o.sk;a.ij+=o.ij;a.dl+=o.dl;return a},{n:0,h:0,l:0,m:0,a:0,e:0,em:0,x:0,j:0,sk:0,ij:0,dl:0});
-  const eff=S.dates.filter(d=>!isOff(d)).length;
+  const eff=S.dates.filter(d=>!isOff(d)&&!(S.dlx&&S.dlx.has(d))).length;
   const k=(v,l,c)=>`<div class="kpi ${c}"><b>${v}</b><span>${l}</span></div>`;
   const z=(v,c)=>v?`<span class="pn ${c}">${v}</span>`:'<span class="z">0</span>';
   const nfm=S.dates.filter(d=>fmOf(d)&&!S.hol.includes(d)).length;
@@ -704,7 +701,7 @@ function renderSum(sum){
 
 function renderSumOld(sum){
   const T=sum.reduce((a,o)=>{a.n+=o.ndays;a.h+=o.hadir;a.l+=o.late;a.m+=o.lm;a.a+=o.abs;a.e+=o.early;return a},{n:0,h:0,l:0,m:0,a:0,e:0});
-  const eff=S.dates.filter(d=>!isOff(d)).length;
+  const eff=S.dates.filter(d=>!isOff(d)&&!(S.dlx&&S.dlx.has(d))).length;
   const k=(v,l,c)=>`<div class="kpi ${c}"><b>${v}</b><span>${l}</span></div>`;
   let h='<div class="sumw"><div class="kpis">'+k(T.n?Math.round(T.h/T.n*100)+'%':'–','Kehadiran dari hari terjadwal','g')+k(eff,'Hari efektif (di luar libur dan force majeure)','a')+k(T.l+'x','Terlambat, total '+T.m+' menit','y')+k(T.e+'x','Pulang cepat','y')+k(T.a+'x','Tidak hadir pada hari terjadwal','r')+'</div>';
   const so={id:null,telat:(a,b)=>b.late-a.late||b.lm-a.lm,absen:(a,b)=>b.abs-a.abs,jp:(a,b)=>b.jp-a.jp};
@@ -1007,7 +1004,8 @@ async function buildMatrixPdf(){
     const x0=M+(PW-2*M-tabW)/2;                       /* tabel di tengah bila kolom sedikit */
     const monthTxt=mlabel(mk);
     /* ringkasan per orang untuk bulan ini */
-    const agg=p=>{const o=[0,0,0,0];ds.forEach(d=>{const r=rm.get(p.id+'|'+d);if(!r||!r.ex)return;
+    const agg=p=>{const o=[0,0,0,0];ds.forEach(d=>{const r=rm.get(p.id+'|'+d);if(!r)return;
+      if(!r.ex){if(r.izin==='dinas_luar')o[3]++;return}
       if(r.izin){o[3]++;return}
       if(r.inT==null&&r.outT==null)o[2]++;else{o[0]++;if(r.late)o[1]++}});return o};
     const sums=P.map(agg);
@@ -1101,6 +1099,13 @@ function applyPeriod(){
   /* Tanggal Force Majeure tetap tampil sebagai kolom walau mesin mati total (tidak ada scan sama sekali) */
   if(a.length&&S.fm.length){const st=new Set(S.dates);
     S.fm.forEach(x=>{if(x.d>=a[0]&&x.d<=a[a.length-1]&&(!f||x.d>=f)&&(!t||x.d<=t))st.add(x.d)});
+    S.dates=[...st].sort()}
+  /* Tanggal dinas luar (mis. hari tanpa jadwal / tanpa scan) tetap tampil sebagai kolom agar terekap */
+  S.dlx=new Set();
+  if(a.length){const st=new Set(S.dates);
+    Object.keys(S.izin||{}).forEach(k=>Object.keys(S.izin[k]).forEach(d=>{
+      if(S.izin[k][d].jenis!=='dinas_luar'||st.has(d))return;
+      if(d>=a[0]&&d<=a[a.length-1]&&(!f||d>=f)&&(!t||d<=t)){st.add(d);S.dlx.add(d)}}));
     S.dates=[...st].sort()}
   const fm=d=>d.slice(8)+'/'+d.slice(5,7)+'/'+d.slice(0,4);
   $('rg').textContent=a.length?`Data fingerprint tersedia ${fm(a[0])} s.d. ${fm(a[a.length-1])}. `+((f||t)?(f&&t&&f>t?'Tanggal awal lebih besar dari tanggal akhir.':`Direkap: ${S.dates.length} tanggal.`):'Periode kosong, jadi seluruh data direkap.'):'Kosongkan periode untuk merekap seluruh data fingerprint.';
@@ -1320,7 +1325,7 @@ async function loadDB(){
     const ie=await loadIzin();
     if(S.izinN)got.push('ijin dari pdp ('+S.izinN+' pengajuan)');
     if(ie)got.push(ie);
-    render();
+    applyPeriod();render();
     setDbStatus(got.length?'Terhubung · '+got.join(' dan ')+' dimuat dari database':'Terhubung · database masih kosong. Unggah jadwal, lalu klik Simpan.','ok');
   }catch(e){dbErr(e,'Gagal memuat dari database')}
 }
