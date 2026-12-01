@@ -637,7 +637,10 @@ function evalDay(id,date){
   let ex=exFor(id,date,dow);
   const tm=$('tm').value*60,tp=$('tp').value*60;
   const r={ex,inT:null,outT:null,fl:[],st:'none',late:0,early:0};
-  if(!sc.length){const iz=ex&&(S.izin[id]||{})[date];
+  const izd=ex&&(S.izin[id]||{})[date];
+  /* Dinas luar yang sudah disetujui tetap dihitung DL walau pegawai sempat scan (berangkat/pulang lewat sekolah), tanpa dihitung terlambat/pulang cepat. */
+  if(sc.length&&izd&&izd.jenis==='dinas_luar'){r.st='izin';r.izin='dinas_luar';r.fl=[IZ.dinas_luar];return r}
+  if(!sc.length){const iz=izd;
     if(iz){r.st='izin';r.izin=iz.jenis;r.fl=[IZ[iz.jenis]||'Ijin'];return r}
     if(ex){r.st='bad';r.fl=['Tidak hadir']}else r.fl=['Tidak ada jadwal'];return r}
   if(!ex){r.inT=sc[0];r.outT=sc.length>1?sc[sc.length-1]:null;r.st='ok';r.fl=['Hadir (tanpa jadwal)'];return r}
