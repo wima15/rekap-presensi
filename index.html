@@ -637,6 +637,10 @@ function evalDay(id,date){
   let ex=exFor(id,date,dow);
   const tm=$('tm').value*60,tp=$('tp').value*60;
   const r={ex,inT:null,outT:null,fl:[],st:'none',late:0,early:0};
+  /* Dinas luar, sakit, dan ijin diutamakan: bila ada pengajuan di tanggal ini, scan fingerprint (kalau ada) diabaikan.
+     Pada hari tanpa jadwal, hanya dinas luar yang tetap dihitung (sakit/ijin rentang panjang akan ikut menghitung Sabtu-Minggu). */
+  const dl0=(S.izin[id]||{})[date];
+  if(dl0&&(ex||dl0.jenis==='dinas_luar')){r.st='izin';r.izin=dl0.jenis;r.fl=[IZ[dl0.jenis]||'Ijin'];return r}
   if(!sc.length){const iz0=(S.izin[id]||{})[date],iz=iz0&&(ex||iz0.jenis==='dinas_luar')?iz0:null; /* dinas luar tetap direkap walau hari itu tanpa jadwal */
     if(iz){r.st='izin';r.izin=iz.jenis;r.fl=[IZ[iz.jenis]||'Ijin'];return r}
     if(ex){r.st='bad';r.fl=['Tidak hadir']}else r.fl=['Tidak ada jadwal'];return r}
@@ -657,7 +661,7 @@ function evalDay(id,date){
 }
 
 function people(){
-  const ids=new Set([...Object.keys(S.scans||{}),...Object.keys(S.sched||{}),...Object.keys(S.pdp||{})]);
+  const ids=new Set([...Object.keys(S.scans||{}),...Object.keys(S.sched||{}),...Object.keys(S.pdp||{}),...Object.keys(S.izin||{}).filter(k=>Object.values(S.izin[k]).some(v=>v.jenis==='dinas_luar'))]);
   const q=$('q').value.trim().toLowerCase();
   return [...ids].sort((a,b)=>a-b).map(id=>({id,name:(S.pdp[id]&&S.pdp[id].nama)||S.names[id]||S.fpNames?.[id]||'ID '+id}))
     .filter(p=>!q||p.name.toLowerCase().includes(q));
@@ -1101,11 +1105,11 @@ function applyPeriod(){
     S.fm.forEach(x=>{if(x.d>=a[0]&&x.d<=a[a.length-1]&&(!f||x.d>=f)&&(!t||x.d<=t))st.add(x.d)});
     S.dates=[...st].sort()}
   /* Tanggal dinas luar (mis. hari tanpa jadwal / tanpa scan) tetap tampil sebagai kolom agar terekap */
-  S.dlx=new Set();
+  S.dlx=new Set();const wib=new Date(Date.now()+7*36e5).toISOString().slice(0,10);
   if(a.length){const st=new Set(S.dates);
     Object.keys(S.izin||{}).forEach(k=>Object.keys(S.izin[k]).forEach(d=>{
       if(S.izin[k][d].jenis!=='dinas_luar'||st.has(d))return;
-      if(d>=a[0]&&d<=a[a.length-1]&&(!f||d>=f)&&(!t||d<=t)){st.add(d);S.dlx.add(d)}}));
+      if(d>=(f||a[0])&&d<=(t||(a[a.length-1]>wib?a[a.length-1]:wib))){st.add(d);S.dlx.add(d)}}));
     S.dates=[...st].sort()}
   const fm=d=>d.slice(8)+'/'+d.slice(5,7)+'/'+d.slice(0,4);
   $('rg').textContent=a.length?`Data fingerprint tersedia ${fm(a[0])} s.d. ${fm(a[a.length-1])}. `+((f||t)?(f&&t&&f>t?'Tanggal awal lebih besar dari tanggal akhir.':`Direkap: ${S.dates.length} tanggal.`):'Periode kosong, jadi seluruh data direkap.'):'Kosongkan periode untuk merekap seluruh data fingerprint.';
@@ -1288,15 +1292,25 @@ async function loadIzin(){
   try{
     let all=[],off=0;
     for(;;){
-      const r=await dbx('/absen_ijin?select=kode_mesin,jenis,tanggal_mulai,tanggal_selesai&order=tanggal_mulai.desc&limit=1000&offset='+off);
+      let r;try{r=await dbx('/absen_ijin?select=kode_mesin,jenis,tanggal_mulai,tanggal_selesai&order=tanggal_mulai.desc,id.asc&limit=1000&offset='+off)}
+      catch(e0){r=await dbx('/absen_ijin?select=kode_mesin,jenis,tanggal_mulai,tanggal_selesai&order=tanggal_mulai.desc&limit=1000&offset='+off)}
       all=all.concat(r||[]);if(!r||r.length<1000||off>=20000)break;off+=1000;
     }
     const m={};
-    all.forEach(x=>{const k=String(parseInt(x.kode_mesin,10));if(k==='NaN')return;
-      const a=Date.parse(x.tanggal_mulai+'T00:00:00Z'),b=Date.parse(x.tanggal_selesai+'T00:00:00Z');
+    all.forEach(x=>{const k=String(parseInt(String(x.kode_mesin==null?'':x.kode_mesin).trim(),10));if(k==='NaN')return;
+      const d1=String(x.tanggal_mulai||'').slice(0,10),d2=String(x.tanggal_selesai||x.tanggal_mulai||'').slice(0,10);
+      const a=Date.parse(d1+'T00:00:00Z'),b=Date.parse(d2+'T00:00:00Z');
       if(isNaN(a)||isNaN(b)||b<a)return;
-      for(let t=a,n=0;t<=b&&n<400;t+=864e5,n++){(m[k]=m[k]||{})[new Date(t).toISOString().slice(0,10)]={jenis:x.jenis}}});
-    S.izin=m;S.izinN=all.length;return null;
+      let jn=String(x.jenis||'').trim().toLowerCase().replace(/[\s-]+/g,'_');
+      if(jn==='dl'||jn==='dinasluar')jn='dinas_luar';
+      for(let t=a,n=0;t<=b&&n<400;t+=864e5,n++){const dd=new Date(t).toISOString().slice(0,10),cur=(m[k]=m[k]||{})[dd];
+        /* bila ada beberapa pengajuan di hari yang sama, dinas luar diutamakan agar tidak tertimpa */
+        if(!cur||jn==='dinas_luar')m[k][dd]={jenis:jn}}});
+    S.izin=m;S.izinN=all.length;
+    const dls=all.filter(x=>String(x.jenis||'').toLowerCase().replace(/[\s-]+/g,'_').replace(/^dl$/,'dinas_luar')==='dinas_luar');
+    const known=new Set([...Object.keys(S.pdp||{}),...Object.keys(S.sched||{}),...Object.keys(S.scans||{})]);
+    const bad=[...new Set(dls.map(x=>String(parseInt(String(x.kode_mesin==null?'':x.kode_mesin).trim(),10))).filter(k=>k==='NaN'||!known.has(k)))];
+    S.izinDL=dls.length;S.izinBad=bad;return null;
   }catch(e){
     S.izin={};S.izinN=null;
     return needSetup(e)?null:'ijin gagal dimuat ('+e.message+')';
@@ -1323,7 +1337,7 @@ async function loadDB(){
     if(m.jadwal_piket&&m.jadwal_piket.value&&m.jadwal_piket.value.list){S.pk=m.jadwal_piket.value;got.push('jadwal piket')}
     prepPk();setAcuanMsg();
     const ie=await loadIzin();
-    if(S.izinN)got.push('ijin dari pdp ('+S.izinN+' pengajuan)');
+    if(S.izinN)got.push('ijin dari pdp ('+S.izinN+' pengajuan, '+(S.izinDL||0)+' dinas luar'+((S.izinBad||[]).length?'; kode mesin tidak dikenal: '+S.izinBad.join(', '):'')+')');
     if(ie)got.push(ie);
     applyPeriod();render();
     setDbStatus(got.length?'Terhubung · '+got.join(' dan ')+' dimuat dari database':'Terhubung · database masih kosong. Unggah jadwal, lalu klik Simpan.','ok');
