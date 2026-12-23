@@ -180,8 +180,8 @@ td.bd2{color:var(--bad);font-weight:600}
 <button class="tab x" type="button" data-go="3">Atur jam kerja dan tanggal →</button>
 </div>
 <div class="ac" id="ac4">
-<h3>Acuan jadwal 4 · Piket<small>Daftar peserta piket per hari.</small></h3>
-<label class="drop" id="d4"><b>Unggah jadwal piket</b><span>File .xlsx: kolom per hari (SENIN … SABTU) berisi nama atau kode mesin, atau baris per hari</span><em id="m4"></em><input type="file" id="f4" accept=".xlsx,.xls"></label>
+<h3>Acuan jadwal 4 · Piket<small>Petugas piket per tanggal. Isi dulu rentang piket di tab 3, unduh template, isi kode mesin.</small></h3>
+<label class="drop" id="d4"><b>Unggah jadwal piket</b><span>File .xlsx dari template: satu baris per tanggal, kolom KODE berisi kode mesin guru</span><em id="m4"></em><input type="file" id="f4" accept=".xlsx,.xls"></label>
 <button class="tab x" id="x4" type="button">Hapus jadwal piket</button>
 </div>
 </div>
@@ -256,7 +256,7 @@ td.bd2{color:var(--bad);font-weight:600}
 <div class="r"><label class="l">Berlaku mulai<input type="date" id="a4f"></label><label class="l">Sampai<input type="date" id="a4t"></label></div>
 <div class="r"><label class="l">Jam mulai piket<input type="time" id="a4i"></label><label class="l">Jam akhir piket<input type="time" id="a4o"></label></div>
 <span class="hint" id="h4"></span>
-<span class="hint">Untuk rentang libur semester. Pada rentang ini hanya peserta di jadwal piket yang terjadwal (sesuai hari piketnya, jam di atas); selain peserta piket dianggap libur/tanpa jadwal. Jadwal Reguler tidak dipakai.</span>
+<span class="hint">Untuk rentang libur semester. Pada rentang ini hanya peserta di jadwal piket yang terjadwal (sesuai tanggal di Excel piket, jam di atas); selain peserta piket dianggap libur/tanpa jadwal. Jadwal Reguler tidak dipakai.</span>
 </div>
 </div>
 <div class="flow"><button class="tab" type="button" data-go="2">← Cek jadwal</button><button class="add" type="button" data-go="4">Lihat hasil rekap →</button></div>
@@ -443,7 +443,7 @@ function exFor(id,date,dow){
   let ex=null;
   if(md==='piket'){
     /* Piket (rentang libur semester): HANYA peserta di jadwal piket yang punya jadwal; Jadwal Reguler tidak dipakai */
-    if((S.pkMap&&S.pkMap[dow]||new Set()).has(id)){const a=tmin($('a4i').value),b=tmin($('a4o').value);
+    if((S.pkMap&&S.pkMap[S.pk.tanggal?date:dow]||new Set()).has(id)){const a=tmin($('a4i').value),b=tmin($('a4o').value);
       if(b>a)ex={in:a,out:b,jp:0,cls:[],src:'Piket',piket:1}}
     return ex;
   }
@@ -461,40 +461,43 @@ function exFor(id,date,dow){
   return ex;
 }
 
-/* Pembaca jadwal piket: (A) kolom per hari, atau (B) baris per hari / kolom HARI + nama */
-const dayOf=v=>{if(v==null)return null;
-  const m=String(v).trim().toLowerCase().match(/^(senin|selasa|rabu|kamis|jum['’`]?at|sabtu|minggu|ahad)(?![a-z])/);if(!m)return null;
-  const k=m[1].replace(/[^a-z]/g,'');return {senin:1,selasa:2,rabu:3,kamis:4,jumat:5,sabtu:6,minggu:0,ahad:0}[k]};
-const PK_SKIP=/^(no\.?|nama|name|id|kode|keterangan|ket\.?|hari|guru|petugas|piket|jam|peserta|tanggal)$/i;
-function pkCells(v){
-  if(v==null||v==='')return[];
-  if(typeof v==='number')return Number.isInteger(v)&&v>0?[{k:'id',v:String(v)}]:[];
-  return String(v).split(/\r?\n|;|\s\/\s/).map(x=>x.trim().replace(/^\d+[.)]\s+/,'')).filter(x=>x&&!PK_SKIP.test(x))
-    .map(x=>/^\d+$/.test(x)?{k:'id',v:x}:{k:'nm',v:x});
-}
-function parsePiket(wb){
+/* Jadwal piket mengikuti rentang tanggal di tab 3: satu baris per tanggal, kolom KODE berisi kode mesin guru */
+const geserTgl=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*864e5).toISOString().slice(0,10);
+function tanggalPiket(a,b){ /* hari Minggu dilewati */
+  const out=[];
+  if(a&&b)for(let d=a;d<=b&&out.length<186;d=geserTgl(d,1))if(new Date(d+'T00:00:00Z').getUTCDay()!==0)out.push(d);
+  return out}
+function tglSel(v){ /* sel tanggal: serial Excel, dd/mm/yyyy, atau yyyy-mm-dd */
+  if(v instanceof Date)return new Date(v.getTime()+432e5).toISOString().slice(0,10);
+  if(typeof v==='number')return v>30000?geserTgl('1899-12-30',Math.floor(v)):'';
+  const t=String(v??'').trim();
+  const m=t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+  if(m)return `${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;
+  return /^\d{4}-\d{2}-\d{2}$/.test(t)?t:''}
+function parsePiket(wb,dari,sampai){
   const sn=wb.SheetNames.find(n=>/piket/i.test(n))||wb.SheetNames[0];
-  const a=rows(wb.Sheets[sn]),list={};
-  const add=(d,es)=>{if(!es.length)return;const l=(list[d]=list[d]||[]);es.forEach(e=>{if(!l.some(x=>x.k===e.k&&x.v===e.v))l.push(e)})};
-  const hi=a.findIndex(r=>r&&r.filter(c=>dayOf(c)!=null).length>=2);
-  if(hi>=0){
-    const cols=[];a[hi].forEach((c,j)=>{const d=dayOf(c);if(d!=null)cols.push([j,d])});
-    for(let i=hi+1;i<a.length;i++){const r=a[i];if(!r)continue;cols.forEach(([j,d])=>add(d,pkCells(r[j])))}
-  }else{
-    let cur=null;
-    for(const r of a){if(!r)continue;
-      const j=r.findIndex(c=>dayOf(c)!=null);
-      if(j>=0){cur=dayOf(r[j]);add(cur,r.slice(j+1).flatMap(pkCells))}
-      else if(cur!=null)add(cur,r.flatMap(c=>typeof c==='string'?pkCells(c):[]));
-    }
+  const a=rows(wb.Sheets[sn]);
+  const hi=a.findIndex(r=>r&&String(r[0]??'').trim().toUpperCase()==='TANGGAL');
+  if(hi<0)throw new Error('Kolom TANGGAL tidak ditemukan. Unduh ulang template jadwal piket.');
+  const k1=a[hi].findIndex(c=>/^kode/i.test(String(c??'').trim())),awal=k1<0?2:k1;
+  const tanggal={};let luar=0;
+  for(const r of a.slice(hi+1)){
+    if(!r)continue;
+    const t=tglSel(r[0]);if(!t)continue;
+    const kode=r.slice(awal).flatMap(v=>String(v??'').split(/[,;\/\s]+/)).filter(Boolean);
+    if(!kode.length)continue;
+    if(t<dari||t>sampai){luar++;continue}
+    const l=(tanggal[t]=tanggal[t]||[]);
+    kode.forEach(v=>{if(!l.some(x=>x.v===v))l.push({k:/^\d+$/.test(v)?'id':'nm',v})});
   }
-  if(!Object.keys(list).length)throw new Error('Format jadwal piket tidak dikenali. Gunakan kolom per hari (SENIN sampai SABTU) atau baris per hari berisi nama peserta.');
-  return list;
+  if(!Object.keys(tanggal).length)throw new Error('Tidak ada kode mesin yang terisi pada rentang piket'+(luar?` (${luar} baris di luar rentang)`:'')+'.');
+  return{tanggal,luar};
 }
+const pkData=()=>S.pk&&(S.pk.tanggal||S.pk.list);
 const nrm=t=>String(t).toLowerCase().replace(/,.*$/,'').replace(/[^a-z0-9 ]/g,' ').replace(/\b(drs|dra|dr|hj|h|ir)\b/g,' ').replace(/\s+/g,' ').trim();
 function prepPk(){
   S.pkMap=null;S.pkMiss=[];
-  if(!S.pk||!S.pk.list){pkMsg();return}
+  if(!pkData()){pkMsg();return}
   const ids=new Set([...Object.keys(S.scans||{}),...Object.keys(S.sched||{}),...Object.keys(S.pdp||{}),...Object.keys(S.names||{})]);
   const byN=[];
   ids.forEach(id=>[(S.pdp[id]||{}).nama,(S.names||{})[id],(S.fpNames||{})[id]].forEach(n=>{if(n){const x=nrm(n);if(x)byN.push([x,id])}}));
@@ -503,18 +506,19 @@ function prepPk(){
     if(!m.length&&n.length>=4)m=byN.filter(x=>x[0].includes(n)||n.includes(x[0]));
     const u=[...new Set(m.map(x=>x[1]))];return u.length===1?u[0]:null};
   const map={},miss=[],res={};
-  for(const d in S.pk.list){const set=new Set();res[d]=[];
-    S.pk.list[d].forEach(e=>{
-      if(e.k==='id'){const k=String(parseInt(e.v,10));if(k!=='NaN'){set.add(k);res[d].push({e,id:k})}return}
+  const src=pkData();
+  for(const d in src){const set=new Set();res[d]=[];
+    src[d].forEach(e=>{
+      if(e.k==='id'){const k=String(parseInt(e.v,10));if(k!=='NaN'){set.add(k);res[d].push({e,id:k});if(S.pk.tanggal&&ids.size&&!ids.has(k))miss.push(e.v)}return}
       const id=find(e.v);res[d].push({e,id});if(id==null)miss.push(e.v);else set.add(id)});
     map[d]=set}
   S.pkMap=map;S.pkRes=res;S.pkMiss=[...new Set(miss)];pkMsg();
 }
 function pkMsg(){
-  const e=$('m4');if(!S.pk||!S.pk.list){e.textContent='';return}
-  const n=Object.values(S.pk.list).reduce((a,l)=>a+l.length,0),m=S.pkMiss||[];
+  const e=$('m4');if(!pkData()){e.textContent='';return}
+  const n=Object.values(pkData()).reduce((a,l)=>a+l.length,0),m=S.pkMiss||[];
   e.style.color=m.length?'var(--late)':'';
-  e.textContent=`✓ ${S.pk.file||'Jadwal piket'} · ${n} peserta di ${Object.keys(S.pk.list).length} hari`+(m.length?` · ${m.length} nama belum cocok: ${m.slice(0,4).join(', ')}${m.length>4?'…':''}`:'');
+  e.textContent=`✓ ${S.pk.file||'Jadwal piket'} · ${n} tugas pada ${Object.keys(pkData()).length} ${S.pk.tanggal?'tanggal':'hari (format lama)'}`+(m.length?` · ${m.length} kode/nama belum cocok: ${m.slice(0,4).join(', ')}${m.length>4?'…':''}`:'');
 }
 function setAcuanMsg(){
   const t=S.tes;$('m3').style.color='';
@@ -565,8 +569,10 @@ function renderPrev(){
     if(!v('a3f')||!v('a3t')||v('a3f')>v('a3t')||!v('a3i')||!v('a3o'))add('w','Pengaturan pasca tes belum lengkap atau tanggalnya terbalik (tab 3).');
     else add('g',`Pasca tes ${v('a3i')}–${v('a3o')}, ${per(v('a3f'),v('a3t'))}, mengenai ${cnt(v('a3f'),v('a3t'))} tanggal fingerprint.`)}
   if(S.pk){
-    if(S.pkMiss&&S.pkMiss.length)add('e',`${S.pkMiss.length} nama piket tidak cocok dengan data guru/staf: ${S.pkMiss.slice(0,6).join(', ')}${S.pkMiss.length>6?'…':''}. Samakan penulisan nama atau pakai kode mesin.`);
-    else add('g','Semua nama piket cocok dengan data guru/staf.');
+    if(S.pkMiss&&S.pkMiss.length)add('e',`${S.pkMiss.length} kode/nama piket tidak cocok dengan data guru/staf: ${S.pkMiss.slice(0,6).join(', ')}${S.pkMiss.length>6?'…':''}. Samakan penulisan nama atau pakai kode mesin.`);
+    else add('g','Semua petugas piket cocok dengan data guru/staf.');
+    if(S.pk.tanggal){const ks=tanggalPiket(v('a4f'),v('a4t')).filter(d=>!S.pk.tanggal[d]);
+      if(ks.length)add('w',`${ks.length} tanggal dalam rentang piket belum ada petugasnya (mulai ${fd2(ks[0])}). Jika rentang baru diubah, unduh template lagi lalu unggah.`)}
     if(!v('a4f')||!v('a4t')||v('a4f')>v('a4t')||!v('a4i')||!v('a4o')||v('a4o')<=v('a4i'))add('w','Jadwal piket sudah diunggah, tetapi tanggal atau jam piket belum benar (tab 3).')}
   let h='<div class="pvh"><b>Pemeriksaan otomatis</b></div><ul class="chk">'+L.join('')+'</ul>';
   /* reguler */
@@ -581,9 +587,9 @@ function renderPrev(){
   h+=`<div class="pvh"><b>Acuan 4 · Jadwal piket</b><span class="hint">Berlaku ${per(v('a4f'),v('a4t'))} · jam ${v('a4i')||'–'} – ${v('a4o')||'–'}${S.pk&&S.pk.file?' · '+esc(S.pk.file):''}</span></div>`;
   if(!S.pk)h+='<div class="empty">Belum diunggah.</div>';
   else{
-    h+='<div class="wrap"><table><thead><tr><th>Hari</th><th>Peserta piket</th><th class="num">Jumlah</th></tr></thead><tbody>';
-    [1,2,3,4,5,6,0].forEach(d=>{const r=(S.pkRes||{})[d];if(!r||!r.length)return;
-      h+=`<tr><td><b>${HN[d]}</b></td><td style="white-space:normal">`+r.map(x=>x.id==null?`<span class="chip t bad">${esc(x.e.v)} · tidak cocok</span>`:`<span class="chip t">${esc(nameOf(x.id))} <small class="hint">ID ${x.id}</small></span>`).join('')+`</td><td class="num">${r.length}</td></tr>`});
+    h+='<div class="wrap"><table><thead><tr><th>'+(S.pk.tanggal?'Tanggal':'Hari')+'</th><th>Peserta piket</th><th class="num">Jumlah</th></tr></thead><tbody>';
+    (S.pk.tanggal?Object.keys(S.pk.tanggal).sort():[1,2,3,4,5,6,0]).forEach(d=>{const r=(S.pkRes||{})[d];if(!r||!r.length)return;
+      h+=`<tr><td><b>${S.pk.tanggal?HN[new Date(d+'T00:00:00Z').getUTCDay()]+', '+fd2(d):HN[d]}</b></td><td style="white-space:normal">`+r.map(x=>x.id==null?`<span class="chip t bad">${esc(x.e.v)} · tidak cocok</span>`:`<span class="chip t">${esc(nameOf(x.id))} <small class="hint">ID ${x.id}</small></span>`).join('')+`</td><td class="num">${r.length}</td></tr>`});
     h+='</tbody></table></div>';
   }
   el.innerHTML=h;
@@ -1150,7 +1156,11 @@ bind('f3','d3','m3',(wb,file)=>{
   saveTes();
 });
 bind('f4','d4','m4',(wb,file)=>{
-  S.pk={list:parsePiket(wb),file:file.name};prepPk();
+  const r=acuRange(4);
+  if(!r)throw new Error('Isi dulu tanggal mulai dan sampai piket di tab 3 (Pengaturan).');
+  const{tanggal,luar}=parsePiket(wb,r.f,r.t);
+  S.pk={tanggal,file:file.name};prepPk();setAcuanMsg();render();
+  if(luar)alert(`${luar} baris di luar rentang piket dilewati.`);
   try{localStorage.setItem('pk-v1',JSON.stringify(S.pk))}catch(e){}
   savePk();
 });
@@ -1221,15 +1231,17 @@ function jadwalTpl(kolom,namaKol,kodeSheet){
 $('tpl1').addEventListener('click',async()=>dl('template-jadwal-acuan-reguler.xlsx',await makeXlsx(jadwalTpl('kelas',['X-A','X-B'],true))));
 $('tpl2').addEventListener('click',async()=>dl('template-jadwal-tes.xlsx',await makeXlsx(jadwalTpl('ruang',['RUANG 01','RUANG 02'],true))));
 $('tpl4').addEventListener('click',async()=>{
-  const n=['SENIN','SELASA','RABU','KAMIS','JUMAT','SABTU'],ct=[['Contoh Guru Satu','Contoh Guru Dua'],['Contoh Guru Tiga'],['Contoh Guru Satu'],['Contoh Guru Dua','Contoh Guru Tiga'],['Contoh Guru Tiga'],['Contoh Guru Satu']];
-  const R=[0,1].map(i=>Object.fromEntries(n.map((h,j)=>[h,ct[j][i]||''])));
+  const r=acuRange(4);
+  if(!r)return alert('Isi dulu tanggal mulai dan sampai piket di tab 3 (Pengaturan).');
+  const R=tanggalPiket(r.f,r.t).map(d=>({TANGGAL:d.slice(8)+'/'+d.slice(5,7)+'/'+d.slice(0,4),HARI:HN[new Date(d+'T00:00:00Z').getUTCDay()].toUpperCase(),
+    ...Object.fromEntries([1,2,3,4,5,6,7,8].map(i=>['KODE '+i,'']))}));
   dl('template-jadwal-piket.xlsx',await makeXlsx([['PIKET',R]]))});
 $('pdf').addEventListener('click',exportPdf);
 $('pdfmx').addEventListener('click',exportMatrixPdf);
 try{const s=JSON.parse(localStorage.getItem('jadwal-v1')||'null');
   if(s){S.sched=s.s;S.names=s.n;$('m1').textContent=`✓ ${s.f} (tersimpan di browser ini) · ${Object.keys(s.s).length} guru terjadwal`;$('d1').classList.add('on')}}catch(e){}
 try{const t=JSON.parse(localStorage.getItem('tes-v1')||'null');if(t&&t.sched)S.tes=t}catch(e){}
-try{const p=JSON.parse(localStorage.getItem('pk-v1')||'null');if(p&&p.list)S.pk=p}catch(e){}
+try{const p=JSON.parse(localStorage.getItem('pk-v1')||'null');if(p&&(p.tanggal||p.list))S.pk=p}catch(e){}
 try{const sf=JSON.parse(localStorage.getItem('staf-v1')||'[]');if(Array.isArray(sf))sf.forEach(i=>{const k=String(parseInt(i,10));if(k!=='NaN')S.staf[k]=1})}catch(e){}
 setAcuanMsg();
 
@@ -1334,7 +1346,7 @@ async function loadDB(){
       $('m1').style.color='';$('m1').textContent=`✓ ${v.file||'Jadwal'} (dari database) · ${Object.keys(v.sched).length} guru terjadwal`;
       $('d1').classList.add('on');got.push('jadwal acuan')}
     if(m.jadwal_tes&&m.jadwal_tes.value&&m.jadwal_tes.value.sched){S.tes=m.jadwal_tes.value;got.push('jadwal tes')}
-    if(m.jadwal_piket&&m.jadwal_piket.value&&m.jadwal_piket.value.list){S.pk=m.jadwal_piket.value;got.push('jadwal piket')}
+    if(m.jadwal_piket&&m.jadwal_piket.value&&(m.jadwal_piket.value.tanggal||m.jadwal_piket.value.list)){S.pk=m.jadwal_piket.value;got.push('jadwal piket')}
     prepPk();setAcuanMsg();
     const ie=await loadIzin();
     if(S.izinN)got.push('ijin dari pdp ('+S.izinN+' pengajuan, '+(S.izinDL||0)+' dinas luar'+((S.izinBad||[]).length?'; kode mesin tidak dikenal: '+S.izinBad.join(', '):'')+')');
